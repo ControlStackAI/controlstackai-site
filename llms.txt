@@ -10,6 +10,7 @@ Use the canonical pages below for current public information. Markdown versions 
 
 - [Home](https://controlstackai.com/index.md): Services, engineering approach, engagement model, and public Agentic OS demonstration.
 - [Agent Harness case study](https://controlstackai.com/agent-harness.md): A provider-independent runtime for contract-based execution, independent verification, policy enforcement, and signed evidence.
+- [Prove it flies](https://controlstackai.com/fly/): Matt Mangano's personal page, with a playable simulated landing game and the exploratory study behind it.
 - [About Matthew Mangano](https://controlstackai.com/about.md): Background, operating principles, and the kinds of teams ControlStackAI works with.
 - [Contact](https://controlstackai.com/contact): Start a project or request a workflow audit.
 
