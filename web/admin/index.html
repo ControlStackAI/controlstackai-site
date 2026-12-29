@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ControlStackAI Admin</title>
-<link rel="stylesheet" href="/styles/modern.css">
+<link rel="stylesheet" href="modern.css">
 <body>
 <header class="header">
   <nav class="nav">
@@ -22,15 +22,16 @@
 <script>
 const API = '/v1/leads';
 const list = document.getElementById('list');
+const esc = s => String(s ?? '').replace(/[<>&"']/g, c => `&#${c.charCodeAt(0)};`);
 const refresh = async () => {
   list.innerHTML = '<p class="muted">Loading…</p>';
   const res = await fetch(API);
   const rows = await res.json();
   const html = ['<div class="grid">'].concat(rows.map(r => `
     <article class="card">
-      <h3>${r.name} <span class="muted">— ${r.email}</span></h3>
-      <p>${(r.message||'').replace(/[<>&]/g, s => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[s]))}</p>
-      <p class="muted">${new Date(r.created_at).toLocaleString()} • ${r.ip||''}</p>
+      <h3>${esc(r.name)} <span class="muted">— ${esc(r.email)}</span></h3>
+      <p>${esc(r.message)}</p>
+      <p class="muted">${new Date(r.created_at).toLocaleString()} • ${esc(r.ip)}</p>
     </article>
   `)).concat(['</div>']).join('');
   list.innerHTML = html;

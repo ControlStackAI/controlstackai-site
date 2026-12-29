@@ -8,9 +8,9 @@ export interface Env {
   // Email (MailChannels)
   MAIL_FROM?: string; // e.g. no-reply@controlstackai.com
   MAIL_TO?: string;   // where notifications go
-  // Optional Cloudflare Access validation metadata
-  CF_ACCESS_AUD?: string; // Access Audience tag (optional)
-  CF_ACCESS_TEAM_DOMAIN?: string; // your-team.cloudflareaccess.com (optional)
+  // Cloudflare Access logins are refused unless both of these are set
+  CF_ACCESS_AUD?: string; // Access Audience tag
+  CF_ACCESS_TEAM_DOMAIN?: string; // your-team.cloudflareaccess.com
 }
 
 function json(data: unknown, status = 200, corsOrigin?: string): Response {
@@ -63,16 +63,56 @@ function getCookie(request: Request, name: string): string | undefined {
   return cookie.slice(start, end);
 }
 
-function isAuthorized(request: Request, env: Env): boolean {
-  // Accept either a matching API key or Cloudflare Access authentication
+type AccessKey = JsonWebKey & { kid?: string };
+let accessKeys: { domain: string; at: number; keys: AccessKey[] } | undefined;
+
+async function getAccessKeys(domain: string): Promise<AccessKey[]> {
+  if (accessKeys && accessKeys.domain === domain && Date.now() - accessKeys.at < 3600_000) return accessKeys.keys;
+  const resp = await fetch(`https://${domain}/cdn-cgi/access/certs`);
+  if (!resp.ok) throw new Error("Access keys unavailable");
+  const keys = (await resp.json<{ keys?: AccessKey[] }>()).keys || [];
+  accessKeys = { domain, at: Date.now(), keys };
+  return keys;
+}
+
+function base64Url(s: string): Uint8Array {
+  return Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
+}
+
+// Being sent a token proves nothing: check that Access signed it, for this
+// application, and that it is still valid. Anything unexpected is a refusal.
+async function hasValidAccessToken(token: string | null | undefined, env: Env): Promise<boolean> {
+  const domain = env.CF_ACCESS_TEAM_DOMAIN;
+  const aud = env.CF_ACCESS_AUD;
+  if (!token || !domain || !aud) return false;
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return false;
+    const [head, body, sig] = parts;
+    const text = (part: string) => JSON.parse(new TextDecoder().decode(base64Url(part)));
+    const header = text(head);
+    const claims = text(body);
+    if (header.alg !== "RS256") return false;
+    const now = Date.now() / 1000;
+    if (typeof claims.exp !== "number" || claims.exp <= now) return false;
+    if (typeof claims.nbf === "number" && claims.nbf > now + 60) return false;
+    if (claims.iss !== `https://${domain}`) return false;
+    if (![claims.aud].flat().includes(aud)) return false;
+    const jwk = (await getAccessKeys(domain)).find(k => k.kid === header.kid);
+    if (!jwk) return false;
+    const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
+    const key = await crypto.subtle.importKey("jwk", jwk, algorithm, false, ["verify"]);
+    return await crypto.subtle.verify(algorithm, key, base64Url(sig), new TextEncoder().encode(`${head}.${body}`));
+  } catch {
+    return false;
+  }
+}
+
+async function isAuthorized(request: Request, env: Env): Promise<boolean> {
+  // Accept either a matching API key or a verified Cloudflare Access login
   if (hasValidApiKey(request, env)) return true;
-  // 1) Header set by Access for service tokens or some browser flows
-  const accessJwt = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (accessJwt) return true;
-  // 2) Cookie set by Access after interactive login
-  const accessCookie = getCookie(request, "CF_Authorization");
-  if (accessCookie) return true;
-  return false;
+  const token = request.headers.get("Cf-Access-Jwt-Assertion") || getCookie(request, "CF_Authorization");
+  return hasValidAccessToken(token, env);
 }
 
 async function verifyTurnstile(token: string | undefined, env: Env, request: Request): Promise<boolean> {
@@ -187,7 +227,7 @@ function adminPage(): string {
         status.textContent = 'Error: ' + e.message;
       }
     }
-    function escape(s){ return String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'); }
+    function escape(s){ return String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;'); }
     document.getElementById('refresh').addEventListener('click', load);
     load();
   </script>
@@ -215,7 +255,7 @@ export default {
           headers: { "Location": "/admin" }
         });
       }
-      if (!isAuthorized(request, env)) {
+      if (!(await isAuthorized(request, env))) {
         return html("<h1>Unauthorized</h1><p>Access denied.</p>", 401);
       }
       return html(adminPage(), 200);
@@ -283,7 +323,7 @@ export default {
     }
 
     if (url.pathname === "/v1/leads" && request.method === "GET") {
-      if (!isAuthorized(request, env)) return json({ error: "Unauthorized" }, 401, allowOrigin);
+      if (!(await isAuthorized(request, env))) return json({ error: "Unauthorized" }, 401, allowOrigin);
       if (!env.DB) return json({ leads: [] }, 200, allowOrigin);
       const rs = await env.DB.prepare("SELECT id, createdAt, name, email, company, message FROM leads ORDER BY datetime(createdAt) DESC LIMIT 200").all();
       return json({ leads: rs.results || [] }, 200, allowOrigin);
